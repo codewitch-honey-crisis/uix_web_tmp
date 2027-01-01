@@ -49,6 +49,8 @@ VITE_DOCS_REPO=http://localhost:8099/ npm run dev
 
 Three kinds aren't just put in a panel. A tab view and a tile view only have pages in them, whose size `layout()` in `model.js` works out as UIX does. A message box is listed under its screen, and is open while it's selected. A radio group isn't a control: it's a name that its buttons have.
 
+**To add a chip to the Arduino target:** put it in `CHIPS` in `generator/arduino.js`, with some pins to begin with. The user's own pins are in a file that the project has, and not in the designer.
+
 **To add a platform:** write an object like the one in `generator/desktop.js`, and add it to `TARGETS`. There's a list of what it needs in `generator/index.js`.
 
 ## The WebAssembly

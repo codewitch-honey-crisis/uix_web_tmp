@@ -3,6 +3,7 @@ import { ColorField, Field, NumberField } from './Fields';
 import { formatOf, FORMATS, fullPalette, PALETTES } from './formats';
 import { COMING, targetOf, TARGETS } from './generator';
 import { BOARDS, boardOf } from './generator/boards';
+import { CHIPS, chipOf, isSketch, LIBRARIES } from './generator/arduino';
 
 const SIZES = [[128, 64], [135, 240], [240, 135], [240, 240], [240, 320], [320, 240], [480, 320], [480, 480], [720, 720], [800, 480], [1024, 600], [200, 200], [296, 128], [400, 300]];
 const ProjectPanel = ({ project, change }) => {
@@ -28,7 +29,13 @@ const ProjectPanel = ({ project, change }) => {
             }}>{TARGETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}{COMING.map((c) => <option key={c} disabled>{c} (not yet)</option>)}</select></div></div>
             {target.id === "espidf" && <>
                 <div className="field"><label htmlFor="board">Board</label><div><select id="board" value={board.id} onChange={(e) => setBoard(e.target.value)}>{BOARDS.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></div></div>
-                <div className="field"><label htmlFor="build">Built with</label><div><select id="build" value={target.options.build ?? "pio"} onChange={(e) => setOptions({ build: e.target.value })}><option value="pio">PlatformIO</option><option value="idf">idf.py</option></select></div></div>
+                <div className="field"><label htmlFor="build">Built with</label><div><select id="build" value={target.options.build === "idf" ? "idf" : "pio"} onChange={(e) => setOptions({ build: e.target.value })}><option value="pio">PlatformIO</option><option value="idf">idf.py</option></select></div></div>
+            </>}
+            {target.id === "arduino" && <>
+                <div className="field"><label htmlFor="graphics">Display library</label><div><select id="graphics" value={target.options.graphics ?? "lovyan"} onChange={(e) => setOptions({ graphics: e.target.value })}>{LIBRARIES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div></div>
+                <div className="field"><label htmlFor="chip">Chip</label><div><select id="chip" value={chipOf(target.options).id} onChange={(e) => setOptions({ chip: e.target.value })}>{CHIPS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select></div></div>
+                <div className="field"><label htmlFor="arduinoBuild">Built with</label><div><select id="arduinoBuild" value={isSketch(target.options) ? "arduino" : "pio"} onChange={(e) => setOptions({ build: e.target.value })}><option value="pio">PlatformIO</option><option value="arduino">Arduino IDE</option></select>
+                    <span className="hint">The pins are in a file of yours. The README says which</span></div></div>
             </>}
             {target.id === "desktop" && <Field p={{ k: "int", label: "Window scale", min: 1, max: 8, hint: "How many of the PC's pixels each one is" }} value={target.options.scale ?? 1} onChange={(v) => setOptions({ scale: v })} />}
         </section>

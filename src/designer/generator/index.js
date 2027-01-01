@@ -13,6 +13,7 @@ import { generateUi, survey } from './ui';
 import { generateAssets } from './assets';
 import { desktop } from './desktop';
 import { espidf } from './espidf';
+import { arduino } from './arduino';
 import { toFile } from '../assets';
 
 export const projectNameError = (t) => /^[A-Za-z][A-Za-z0-9_]*$/.test(t) && t !== "test" ? undefined : "Letters, digits and underscores, beginning with a letter";
@@ -28,8 +29,8 @@ ui::initialize(lcd);
 for (;;) lcd.update();
 \`\`\`
 ` };
-export const TARGETS = [none, desktop, espidf];
-export const COMING = ["Arduino", "Zephyr"];
+export const TARGETS = [none, desktop, arduino, espidf];
+export const COMING = ["Zephyr"];
 export const targetOf = (project) => TARGETS.find((t) => t.id === project.target.id) ?? none;
 
 export const generate = (project, { preview = false } = {}) => {
