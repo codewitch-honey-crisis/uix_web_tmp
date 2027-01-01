@@ -227,6 +227,9 @@ HAS(background_color, background_color(uix::uix_pixel()))
 HAS(scroll_ways, scroll_ways(true, true))
 HAS(side_icon, icon(std::declval<const gfx::const_bitmap<gfx::alpha_pixel<4>>&>(), uix::icon_side::left, int16_t(1)))
 HAS(items, items((const char* const*)nullptr, size_t(1)))
+HAS(box_size, box_size(1))
+HAS(decimals, decimals(1))
+HAS(bar_height, bar_height(1))
 #undef HAS
 
 template <typename C>
@@ -249,12 +252,44 @@ template <typename C>
 constexpr bool is_image_box = std::is_same_v<C, uix::image_box<surface>>;
 template <typename C>
 constexpr bool is_range = std::is_base_of_v<uix::range_control<surface>, C>;
+template <typename C>
+constexpr bool is_check = std::is_base_of_v<uix::check_control<surface>, C>;
+template <typename C>
+constexpr bool is_radio = std::is_same_v<C, uix::radio_button<surface>>;
+template <typename C>
+constexpr bool is_roller = std::is_same_v<C, uix::roller<surface>>;
+template <typename C>
+constexpr bool is_text_box = std::is_same_v<C, uix::text_box<surface>>;
+template <typename C>
+constexpr bool is_keyboard = std::is_same_v<C, uix::keyboard<surface>>;
+template <typename C>
+constexpr bool is_console = std::is_same_v<C, uix::console<surface>>;
+template <typename C>
+constexpr bool is_message_box = std::is_same_v<C, uix::message_box<surface>>;
+template <typename C>
+constexpr bool is_tab_view = std::is_same_v<C, uix::tab_view<surface>>;
+template <typename C>
+constexpr bool is_tile_view = std::is_same_v<C, uix::tile_view<surface>>;
+template <typename C>
+constexpr bool is_tab_page = std::is_same_v<C, uix::tab_page<surface>>;
+// (they're panels, but what's in them is their own, or has to be a page)
+template <typename C>
+constexpr bool keeps_its_own = is_message_box<C> || is_tab_view<C> || is_tile_view<C>;
+
+// A radio_group isn't a control. They go by their names
+std::map<string, std::unique_ptr<uix::radio_group>> groups;
 
 struct item {
     int id = 0;
     virtual ~item() = default;
     virtual uix::control<surface>& base() = 0;
     virtual uix::panel<surface>* panel() = 0;
+    virtual uix::tile<surface>* page() { return nullptr; }
+    virtual void add_page(uix::tile<surface>&) {}
+    virtual void go_to(const uix::tile<surface>&) {}
+    virtual void open(bool) {}
+    // what shows where it is
+    virtual const uix::srect16& bounds() { return base().bounds(); }
     virtual int number(const char* name, const int32_t* v) = 0;
     virtual int text(const char* name, const char* v) = 0;
     virtual int paint(const char* name, const paint_value& v) = 0;
@@ -264,10 +299,19 @@ struct item {
     virtual void scroll(int, int) {}
 };
 
+std::map<int, std::unique_ptr<item>> items;
+item* find(int id) {
+    const auto at = items.find(id);
+    return at == items.end() ? nullptr : at->second.get();
+}
+
 template <typename C>
 struct item_of final : item {
-    C control;
-    string words;                    // what the control points at, and doesn't copy
+    // (what the control may still look at as it goes, so they're before it)
+    uix::qwerty_layout keys;
+    std::vector<char> buffer;
+    C control = fresh();
+    string words, title;             // what the control points at, and doesn't copy
     std::vector<string> rows;
     std::vector<const char*> row_pointers;
     std::vector<std::unique_ptr<uix::graph_line>> lines;
@@ -275,7 +319,12 @@ struct item_of final : item {
     int gap = 4, icon = 0;
     uix::qr_correction correction = uix::qr_correction::medium;
     uix::barcode_type code = uix::barcode_type::code128;
+    bool blinks = true;
 
+    static C fresh() {
+        if constexpr (is_tab_page<C>) return C("");
+        else return C();
+    }
     ~item_of() override {
         if constexpr (is_graph<C>) control.lines(empty_lines());
     }
@@ -287,11 +336,46 @@ struct item_of final : item {
     }
     uix::control<surface>& base() override { return control; }
     uix::panel<surface>* panel() override {
-        if constexpr (std::is_base_of_v<uix::panel<surface>, C>) return &control;
+        if constexpr (std::is_base_of_v<uix::panel<surface>, C> && !keeps_its_own<C>) return &control;
         else return nullptr;
     }
+    uix::tile<surface>* page() override {
+        if constexpr (std::is_base_of_v<uix::tile<surface>, C>) return &control;
+        else return nullptr;
+    }
+    void add_page(uix::tile<surface>& t) override {
+        if constexpr (is_tab_view<C>) control.add(static_cast<uix::tab_page<surface>&>(t));
+        else if constexpr (is_tile_view<C>) control.add(t);
+        (void)t;
+    }
+    void go_to(const uix::tile<surface>& t) override {
+        if constexpr (is_tab_view<C>) control.selected(t.column(), false);
+        else if constexpr (is_tile_view<C>) control.current(t, false);
+        (void)t;
+    }
+    void open(bool value) override {
+        if constexpr (is_message_box<C>) {
+            if (value) (void)control.open(now_showing->screen);
+            else control.close();
+        }
+        (void)value;
+    }
+    const uix::srect16& bounds() override {
+        // (the control itself covers the display, and the box is in it)
+        if constexpr (is_message_box<C>) return static_cast<uix::panel<surface>&>(control).controls().front().bounds();
+        else return control.bounds();
+    }
     int value() const override {
-        if constexpr (is_range<C> || std::is_same_v<C, uix::switch_control<surface>>) return int(control.value());
+        if constexpr (is_range<C> || is_check<C> || std::is_same_v<C, uix::switch_control<surface>>) return int(control.value());
+        else if constexpr (is_message_box<C>) return control.answer();
+        else if constexpr (is_tile_view<C>) {
+            int at = 0;
+            for (const auto& c : static_cast<const uix::panel<surface>&>(control).controls()) {
+                if (&c == control.current()) return at;
+                ++at;
+            }
+            return -1;
+        }
         else if constexpr (has_selected<C>::value) return int(control.selected());
         else return 0;
     }
@@ -374,7 +458,7 @@ struct item_of final : item {
             if (is(name, "grid")) return control.grid(uint8_t(v[0]), uint8_t(v[1])), 1;
         if constexpr (is_drop_down<C>)
             if (is(name, "rows")) return control.rows(uint8_t(v[0])), 1;
-        if constexpr (is_drop_down<C> || is_list<C>) {
+        if constexpr (is_drop_down<C> || is_list<C> || is_roller<C>) {
             if (is(name, "selected")) return control.selected(v[0]), 1;
             if (is(name, "row_height")) return the_list().row_height(v[0]), 1;
             if (is(name, "list_font_size")) return the_list().font_size(uix::coord(v[0])), 1;
@@ -393,6 +477,69 @@ struct item_of final : item {
             if (is(name, "type")) return code = uix::barcode_type(v[0]), 1;
         if constexpr (is_painter<C>)
             if (is(name, "opaque")) return 1;
+        if constexpr (has_box_size<C>::value)
+            if (is(name, "box_size")) return control.box_size(v[0]), 1;
+        if constexpr (has_decimals<C>::value)
+            if (is(name, "decimals")) return control.decimals(v[0]), 1;
+        if constexpr (has_bar_height<C>::value) {
+            if (is(name, "bar_height")) return control.bar_height(v[0]), 1;
+            if (is(name, "at_bottom")) return control.at_bottom(v[0] != 0), 1;
+        }
+        // (which page shows first is for uix_page)
+        if constexpr (is_tab_view<C> || is_tile_view<C>)
+            if (is(name, "page")) return 1;
+        if constexpr (std::is_base_of_v<uix::tile<surface>, C>)
+            if (is(name, "place")) return control.place(uint8_t(v[0]), uint8_t(v[1])), 1;
+        if constexpr (is_text_box<C>) {
+            if (is(name, "buffer")) {
+                buffer.assign(size_t(v[0]), 0);
+                if (!buffer.empty()) control.buffer(buffer.data(), buffer.size());
+                return 1;
+            }
+            if (is(name, "multiline")) return control.multiline(v[0] != 0), 1;
+            if (is(name, "password")) return control.password(v[0]), 1;
+            if (is(name, "max_length")) return control.max_length(size_t(v[0])), 1;
+            if (is(name, "read_only")) return control.read_only(v[0] != 0), 1;
+        }
+        if constexpr (is_keyboard<C>) {
+            if (is(name, "margins")) return keys.margins = uix::smargins16(int16_t(v[0]), int16_t(v[1]), int16_t(v[2]), int16_t(v[3])), 1;
+            if (is(name, "gap")) {
+                keys.gap = int16_t(v[0]);
+                control.layout(keys);
+                return 1;
+            }
+            if (is(name, "first_page")) {
+                uix::keyboard_state state = control.state();
+                state.page = uint8_t(v[0]);
+                return control.state(state), 1;
+            }
+            if (is(name, "target")) {
+                item* const to = find(v[0]);
+                return control.target(to != nullptr ? &to->base() : nullptr), 1;
+            }
+        }
+        if constexpr (is_console<C>) {
+            if (is(name, "grid")) return control.grid(uint16_t(v[0]), uint16_t(v[1])), 1;
+            if (is(name, "history")) return control.history(uint32_t(v[0])), 1;
+            if (is(name, "depth")) return 1;  // (it's always drawn with all of its colors here)
+            if (is(name, "dialect")) return control.dialect(uix::console_dialect(v[0])), 1;
+            if (is(name, "encoding")) return control.encoding(v[0] == 1 ? uix::text_encoding::latin1 : v[0] == 2 ? uix::text_encoding::cp437 : v[0] == 3 ? uix::text_encoding::cp1252 : uix::text_encoding::utf8), 1;
+            if (is(name, "cursor_visible")) return control.cursor_visible(v[0] != 0), 1;
+            if (is(name, "cursor_blinks")) return blinks = v[0] != 0, 1;
+            if (is(name, "cursor_style")) return control.cursor_style(uix::console_cursor(v[0]), blinks), 1;
+            if (is(name, "draws_boxes")) return control.draws_boxes(v[0] != 0), 1;
+            if (is(name, "bold_is_bright")) return control.bold_is_bright(v[0] != 0), 1;
+            if (is(name, "ice_colors")) return control.ice_colors(v[0] != 0), 1;
+            if (is(name, "newline_returns")) return control.newline_returns(v[0] != 0), 1;
+            if (is(name, "follow")) return control.follow(v[0] != 0), 1;
+            if (is(name, "local_echo")) return control.local_echo(v[0] != 0), 1;
+            // (it can only have the focus if there's something to send the keys to)
+            if (is(name, "input")) return control.on_input_callback([](const uint8_t*, size_t, void*) {}), 1;
+        }
+        if constexpr (is_message_box<C>) {
+            if (is(name, "box_width")) return control.box_width(v[0]), 1;
+            if (is(name, "escapes")) return control.escapes(v[0] != 0), 1;
+        }
         return 0;
     }
     auto& the_list() {
@@ -401,10 +548,30 @@ struct item_of final : item {
     }
     // 1 if it took it, 0 if there's no such setting, and -1 if what it was given is no good
     int text(const char* name, const char* v) override {
+        if constexpr (is_radio<C>)
+            if (is(name, "group")) {
+                if (*v == 0) return 1;
+                std::unique_ptr<uix::radio_group>& g = groups[v];
+                if (!g) g.reset(new uix::radio_group());
+                return g->add(control), 1;
+            }
+        if constexpr (is_tab_page<C>)
+            if (is(name, "title")) return title = v, control.name(title.c_str()), 1;
+        if constexpr (is_message_box<C>) {
+            if (is(name, "title")) return title = v, control.title(title.c_str()), 1;
+            if (is(name, "buttons")) return set_rows(v), set_buttons(), 1;
+        }
+        if constexpr (is_text_box<C>) {
+            if (is(name, "text")) return control.text(v) == uix::uix_result::success ? 1 : -1;
+            if (is(name, "hint")) return words = v, control.hint(words.c_str()), 1;
+            if (is(name, "accepted")) return title = v, control.accepted(title.empty() ? nullptr : title.c_str()), 1;
+        }
+        if constexpr (is_console<C>)
+            if (is(name, "text")) return control.write(v) == uix::uix_result::out_of_memory ? -1 : 1;
         if (is(name, "text")) {
             if constexpr (is_qr<C>) return control.text(v, correction) == uix::uix_result::success ? 1 : -1;
             else if constexpr (is_barcode<C>) return control.text(v, code) == uix::uix_result::success ? 1 : -1;
-            else if constexpr (has_text<C>::value) {
+            else if constexpr (has_text<C>::value && !is_text_box<C>) {
                 words = v;
                 control.text(words.c_str());
                 return 1;
@@ -416,21 +583,40 @@ struct item_of final : item {
                 control.hint(words.c_str());
                 return 1;
             }
-        if constexpr (is_drop_down<C> || is_list<C>)
+        if constexpr (is_drop_down<C> || is_list<C> || is_roller<C>)
             if (is(name, "items")) {
-                rows.clear();
-                row_pointers.clear();
-                for (const char* p = v; *p != 0;) {
-                    const char* const end = strchr(p, '\n');
-                    rows.emplace_back(p, end != nullptr ? size_t(end - p) : strlen(p));
-                    if (end == nullptr) break;
-                    p = end + 1;
-                }
-                for (const string& s : rows) row_pointers.push_back(s.c_str());
+                set_rows(v);
                 the_list().items(row_pointers.data(), row_pointers.size());
                 return 1;
             }
         return 0;
+    }
+    void set_rows(const char* v) {
+        rows.clear();
+        row_pointers.clear();
+        for (const char* p = v; *p != 0;) {
+            const char* const end = strchr(p, '\n');
+            rows.emplace_back(p, end != nullptr ? size_t(end - p) : strlen(p));
+            if (end == nullptr) break;
+            p = end + 1;
+        }
+        for (const string& s : rows) row_pointers.push_back(s.c_str());
+    }
+    // (buttons() wants an array)
+    void set_buttons() {
+        if constexpr (is_message_box<C>) {
+            const auto put = [&](auto count) {
+                const char* few[decltype(count)::value];
+                for (size_t i = 0; i < decltype(count)::value; ++i) few[i] = row_pointers[i];
+                control.buttons(few);
+            };
+            switch (row_pointers.size()) {
+                case 0: break;
+                case 1: put(std::integral_constant<size_t, 1>()); break;
+                case 2: put(std::integral_constant<size_t, 2>()); break;
+                default: put(std::integral_constant<size_t, 3>()); break;
+            }
+        }
     }
     int paint(const char* name, const paint_value& v) override {
         // (a graph's lines come as their colors, with how many samples each holds as the offsets)
@@ -450,6 +636,8 @@ struct item_of final : item {
             }
         if constexpr (has_background_color<C>::value)
             if (is(name, "background_color")) return control.background_color(color), 1;
+        if constexpr (is_console<C>)
+            if (is(name, "foreground_color")) return control.foreground_color(color), 1;
         if constexpr (is_graph<C>)
             if (is(name, "grid_color")) return control.grid_color(color), 1;
         if constexpr (is_battery<C>)
@@ -500,6 +688,11 @@ struct item_of final : item {
                 else control.font(*at->second.face);
                 return 1;
             }
+        if constexpr (is_message_box<C>)
+            if (is(name, "title_font")) {
+                const auto at = fonts.find(id);
+                return at == fonts.end() ? -1 : (control.title_font(*at->second.face), 1);
+            }
         if constexpr (has_side_icon<C>::value)
             if (is(name, "icon")) return icon = id, 1;
         if constexpr (is_icon_box<C>)
@@ -514,13 +707,8 @@ struct item_of final : item {
         return 0;
     }
 };
-std::map<int, std::unique_ptr<item>> items;
 std::map<int, std::unique_ptr<uix::control_theme>> themes;
 
-item* find(int id) {
-    const auto at = items.find(id);
-    return at == items.end() ? nullptr : at->second.get();
-}
 item* make(const char* type) {
     if (is(type, "panel")) return new item_of<uix::panel<surface>>();
     if (is(type, "scroll_panel")) return new item_of<uix::scroll_panel<surface>>();
@@ -539,6 +727,18 @@ item* make(const char* type) {
     if (is(type, "barcode")) return new item_of<uix::barcode<surface>>();
     if (is(type, "list")) return new item_of<uix::list<surface>>();
     if (is(type, "drop_down")) return new item_of<uix::drop_down<surface>>();
+    if (is(type, "roller")) return new item_of<uix::roller<surface>>();
+    if (is(type, "check_box")) return new item_of<uix::check_box<surface>>();
+    if (is(type, "radio_button")) return new item_of<uix::radio_button<surface>>();
+    if (is(type, "spin_box")) return new item_of<uix::spin_box<surface>>();
+    if (is(type, "text_box")) return new item_of<uix::text_box<surface>>();
+    if (is(type, "keyboard")) return new item_of<uix::keyboard<surface>>();
+    if (is(type, "console")) return new item_of<uix::console<surface>>();
+    if (is(type, "tab_view")) return new item_of<uix::tab_view<surface>>();
+    if (is(type, "tab_page")) return new item_of<uix::tab_page<surface>>();
+    if (is(type, "tile_view")) return new item_of<uix::tile_view<surface>>();
+    if (is(type, "tile")) return new item_of<uix::tile<surface>>();
+    if (is(type, "message_box")) return new item_of<uix::message_box<surface>>();
     if (is(type, "painter")) {
         auto* const p = new item_of<uix::painter<surface>>();
         // what the application will paint isn't known here, so it's a box with a cross in it
@@ -582,10 +782,12 @@ EXPORT int uix_update() {
 }
 /// Takes away the controls and the themes. What's been imported stays
 EXPORT void uix_clear() {
+    for (auto& i : items) i.second->open(false);
     now_showing->screen.root(now_showing->nothing);
     for (auto& i : items)
         if (uix::panel<surface>* const p = i.second->panel()) p->controls().clear();
     items.clear();
+    groups.clear();
     themes.clear();
     stops_in_use.clear();
     events.clear();
@@ -596,7 +798,8 @@ EXPORT int uix_add(int id, const char* type, int parent) {
     made->id = id;
     items[id].reset(made);
     item* const in = find(parent);
-    if (in != nullptr && in->panel() != nullptr) in->panel()->controls().push_back(made->base());
+    // (a page goes in when it's finished, as the view has to know its place, and a message box isn't in anything)
+    if (in != nullptr && in->panel() != nullptr && !is(type, "message_box")) in->panel()->controls().push_back(made->base());
     made->base().on_event_callback([](const uix::event& e, uix::control_base& sender, void* state) {
         // (each control only reports its own. What it's in would get the same one again)
         if (e.target == &sender && e.type != uix::event_type::move && events.size() < 256) {
@@ -607,6 +810,20 @@ EXPORT int uix_add(int id, const char* type, int parent) {
     }, made);
     return 1;
 }
+/// Puts a page in its view, once it's been told its place
+EXPORT void uix_add_page(int id, int view) {
+    item *const i = find(id), *const in = find(view);
+    if (i != nullptr && in != nullptr && i->page() != nullptr) in->add_page(*i->page());
+}
+/// Goes to one of a view's pages, at once
+EXPORT void uix_page(int view, int id) {
+    item *const in = find(view), *const i = find(id);
+    if (i != nullptr && in != nullptr && i->page() != nullptr) in->go_to(*i->page());
+}
+/// Opens a message box over the screen, or closes it
+EXPORT void uix_open(int id, int value) {
+    if (item* const i = find(id)) i->open(value != 0);
+}
 EXPORT void uix_root(int id) {
     item* const i = find(id);
     now_showing->screen.root(i != nullptr && i->panel() != nullptr ? *i->panel() : now_showing->nothing);
@@ -615,11 +832,11 @@ EXPORT void uix_root(int id) {
 EXPORT void uix_bounds(int id, int x, int y, int width, int height) {
     if (item* const i = find(id)) i->base().bounds(uix::srect16(int16_t(x), int16_t(y), int16_t(x + width - 1), int16_t(y + height - 1)));
 }
-/// Where a control is now: a label that's the size of its text sets its own. Four numbers
+/// Where a control is now: a label that's the size of its text sets its own, and so does a message box. Four numbers
 EXPORT const int32_t* uix_get_bounds(int id) {
     static int32_t out[4];
     if (item* const i = find(id)) {
-        const uix::srect16& b = i->base().bounds();
+        const uix::srect16& b = i->bounds();
         out[0] = b.x1, out[1] = b.y1, out[2] = b.x2 - b.x1 + 1, out[3] = b.y2 - b.y1 + 1;
     }
     return out;

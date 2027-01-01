@@ -45,7 +45,9 @@ VITE_DOCS_REPO=http://localhost:8099/ npm run dev
 
 `public/icons/icons.json` is a copy of gfx_web's.
 
-**To add a control:** put it in `schema.js`, and in `make()` in `wasm/src/designer.cpp`. If it has a setting that no other control has, that goes in `designer.cpp` as well.
+**To add a control:** put it in `schema.js`, and in `make()` in `wasm/src/designer.cpp`. If it has a setting that no other control has, that goes in `designer.cpp` as well. If a setting is more than one call in the C++, it goes in `SPECIAL` in `generator/ui.js`.
+
+Three kinds aren't just put in a panel. A tab view and a tile view only have pages in them, whose size `layout()` in `model.js` works out as UIX does. A message box is listed under its screen, and is open while it's selected. A radio group isn't a control: it's a name that its buttons have.
 
 **To add a platform:** write an object like the one in `generator/desktop.js`, and add it to `TARGETS`. There's a list of what it needs in `generator/index.js`.
 

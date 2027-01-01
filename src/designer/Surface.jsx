@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Engine } from './engine';
 import { formatOf } from './formats';
-import { absolute, findNode, topmost, walk } from './model';
-import { EVENT_TYPES, propOf, schemaOf } from './schema';
+import { absolute, findNode, isShowing, pageArea, pageShown, topmost, walk } from './model';
+import { EVENT_TYPES, isPlaced, propOf, schemaOf } from './schema';
 import { around, snap, snapLines } from './snap';
 import { toKey } from './keys';
 import { store } from './assets';
@@ -14,7 +14,7 @@ const HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-
 const CURSORS = ["nwse-resize", "ns-resize", "nesw-resize", "ew-resize", "nwse-resize", "ns-resize", "nesw-resize", "ew-resize"];
 const inside = (b, x, y) => x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h;
 
-const Surface = ({ project, screenId, selection, select, change, insert, move, tool, setTool, zoom, using, scrolls, setScrolls, assetsVersion, onProblems, onEvent, onScreen, onOpen, onFiles, onAsset, commands }) => {
+const Surface = ({ project, screenId, selection, select, change, insert, move, tool, setTool, zoom, using, scrolls, setScrolls, pages, setPages, assetsVersion, onProblems, onEvent, onScreen, onOpen, onFiles, onAsset, commands }) => {
     const { display } = project;
     const canvas = useRef(null), frame = useRef(null), action = useRef(null);
     const [engine, setEngine] = useState(null);
@@ -41,18 +41,20 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
 
     // (while it's being used, it goes from screen to screen by itself)
     const first = using ? project.screens[0].id : screenId;
+    // a message box is open for as long as it's selected
+    const opened = using ? 0 : selection.find((id) => { const f = findNode(project, id); return f && f.screen.id === screenId && schemaOf(f.node).over; }) ?? 0;
     const latest = useRef({});
     latest.current = { project, scrolls, onProblems, onEvent, onScreen };
     useEffect(() => {
         if (!engine) return;
         const errors = engine.assets(project.assets, store);
-        const { problems, sizes } = engine.sync(project, using ? screenId : first, { live: using, scrolls: using ? {} : latest.current.scrolls });
+        const { problems, sizes } = engine.sync(project, using ? screenId : first, { live: using, scrolls: using ? {} : latest.current.scrolls, pages, opened });
         latest.current.onProblems({ controls: problems, assets: errors });
         setMeasured((was) => JSON.stringify(was) === JSON.stringify(sizes) ? was : sizes);
         draw(engine);
         // (screenId isn't a reason to start again while it's being used)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [engine, project, first, using, assetsVersion, draw]);
+    }, [engine, project, first, using, pages, opened, assetsVersion, draw]);
 
     // ---- using it ----
     const rooted = useRef(0);
@@ -79,17 +81,18 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
                 const type = EVENT_TYPES[e.type], from = nodes.get(e.id);
                 // it goes to the control, and then to what it's in, until there's a handler
                 let at = from, handler;
-                for (; at; at = parents.get(at.id)) {
+                for (; at; at = schemaOf(at).over ? undefined : parents.get(at.id)) {
                     handler = at.events[type];
-                    if (handler?.handler || handler?.screen) break;
+                    if (handler?.handler || handler?.screen || handler?.open) break;
                     handler = undefined;
                 }
-                if (from && !["enter", "leave"].includes(type)) latest.current.onEvent({ name: from.name, type, value: e.value, handler: handler?.handler });
+                if (from && !["enter", "leave"].includes(type)) latest.current.onEvent({ name: from.name, type, value: schemaOf(from).silent ? "" : e.value, handler: handler?.handler });
                 if (handler?.screen) {
                     engine.root(handler.screen);
                     rooted.current = handler.screen;
                     latest.current.onScreen(handler.screen);
                 }
+                if (handler?.open) engine.open(handler.open);
             }
         };
         id = requestAnimationFrame(step);
@@ -107,7 +110,8 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
     };
     const box = useCallback((id) => {
         const b = absolute(project, id, scrolls), m = measured[id];
-        return m ? { ...b, w: m.w, h: m.h } : b;
+        // (a message box says where it is as well)
+        return !m ? b : schemaOf(findNode(project, id).node).over ? m : { ...b, w: m.w, h: m.h };
     }, [project, scrolls, measured]);
     const screen = project.screens.find((s) => s.id === screenId) ?? project.screens[0];
     // the frontmost control at a point. onlyContainers is for what something would be dropped in
@@ -115,13 +119,17 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
         const go = (node, ox, oy) => {
             const s = scrolls[node.id] ?? { x: 0, y: 0 };
             for (const c of node.children.toReversed()) {
+                if (schemaOf(c).over) continue;
                 const m = measured[c.id], b = { x: ox - s.x + c.bounds.x, y: oy - s.y + c.bounds.y, w: m?.w ?? c.bounds.w, h: m?.h ?? c.bounds.h };
                 if (except.includes(c.id) || !inside(b, x, y)) continue;
                 if (schemaOf(c).container) return go(c, b.x, b.y);
+                const page = schemaOf(c).pages && pageShown(c, pages), area = page && pageArea(c);
+                if (page && inside({ ...area, x: b.x + area.x, y: b.y + area.y }, x, y)) return go(page, b.x + area.x, b.y + area.y);
                 if (!onlyContainers) return c;
             }
             return node;
         };
+        if (opened && !onlyContainers && inside(box(opened), x, y)) return findNode(project, opened).node;
         return go(screen, 0, 0);
     };
 
@@ -136,7 +144,13 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
         if (using) { frame.current.setPointerCapture(e.pointerId); return pointerNow(e, true); }
         const p = at(e);
         if (tool) return begin(e, { kind: "draw", type: tool, parent: hit(p.x, p.y, { onlyContainers: true }).id });
-        const node = hit(p.x, p.y), add = e.ctrlKey || e.metaKey || e.shiftKey;
+        const node = hit(p.x, p.y);
+        // a tab goes to its page, as it does when it's used
+        if (node.type === "tab_view" && node.children.length) {
+            const b = box(node.id), tab = node.children.findLast((_, i) => p.x - b.x >= Math.trunc(b.w * i / node.children.length));
+            if (tab) setPages((was) => was[node.id] === tab.id ? was : { ...was, [node.id]: tab.id });
+        }
+        const add = e.ctrlKey || e.metaKey || e.shiftKey;
         if (node.id === screen.id) {
             if (!add) select([screen.id]);
             return begin(e, { kind: "marquee", add });
@@ -147,17 +161,19 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
         if (ids.length) beginMove(e, ids, add ? undefined : node.id);
     };
     const beginMove = (e, ids, only) => {
-        const moving = topmost(project, ids).filter((i) => i !== screen.id);
-        const parent = findNode(project, ids[0])?.parent;
-        if (!parent || !moving.length) return;
-        const others = parent.children.filter((c) => !moving.includes(c.id)).map((c) => box(c.id));
+        // (a page is where its view is, so it's the view that's moved)
+        const movable = [...new Set(ids.map((i) => { const f = findNode(project, i); return f && schemaOf(f.node).inside ? f.parent.id : i; }))];
+        const moving = topmost(project, movable).filter((i) => i !== screen.id && !isPlaced(findNode(project, i).node));
+        const parent = findNode(project, moving[0])?.parent;
+        if (!parent) return;
+        const others = parent.children.filter((c) => !moving.includes(c.id) && !isPlaced(c)).map((c) => box(c.id));
         begin(e, { kind: "move", moving, only, boxes: Object.fromEntries(moving.map((i) => [i, box(i)])), lines: snapLines(others, box(parent.id)) });
     };
     const beginResize = (e, side) => {
         e.stopPropagation();
         if (e.button !== 0) return;
-        const parent = findNode(project, selection[0]).parent, ids = selection.filter((i) => i !== screen.id);
-        const others = parent.children.filter((c) => !ids.includes(c.id)).map((c) => box(c.id));
+        const parent = findNode(project, selection[0]).parent, ids = selection.filter((i) => i !== screen.id && !isPlaced(findNode(project, i).node));
+        const others = parent.children.filter((c) => !ids.includes(c.id) && !isPlaced(c)).map((c) => box(c.id));
         begin(e, { kind: "size", side, ids, boxes: Object.fromEntries(ids.map((i) => [i, box(i)])), lines: snapLines(others, box(parent.id)) });
     };
     // shows where things would be, without changing the project
@@ -213,7 +229,7 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
             insert(a.type, a.parent, s);
             setTool(null);
         } else if (a.kind === "marquee" && a.area) {
-            const ids = screen.children.filter((c) => { const b = box(c.id), m = a.area; return b.x < m.x + m.w && b.y < m.y + m.h && b.x + b.w > m.x && b.y + b.h > m.y; }).map((c) => c.id);
+            const ids = screen.children.filter((c) => { if (isPlaced(c)) return false; const b = box(c.id), m = a.area; return b.x < m.x + m.w && b.y < m.y + m.h && b.x + b.w > m.x && b.y + b.h > m.y; }).map((c) => c.id);
             select(a.add ? [...new Set([...selection.filter((i) => i !== screen.id), ...ids])] : ids.length ? ids : [screen.id]);
         } else if (a.kind === "move" && !a.moved && a.only) select([a.only]);
         else if (a.kind === "move" && a.moved) move(a.moving, a.dx, a.dy, a.target);
@@ -229,7 +245,7 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
         if (!action.current) return false;
         action.current = null;
         setDrag(null);
-        if (engine) { engine.sync(project, screenId, { scrolls }); draw(engine); }
+        if (engine) { engine.sync(project, screenId, { scrolls, pages, opened }); draw(engine); }
         return true;
     };
     const wheel = (e) => {
@@ -271,10 +287,10 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
         else if (e.dataTransfer.files.length) onFiles([...e.dataTransfer.files], { node: hit(p.x, p.y), at: p });
     };
 
-    const chosen = useMemo(() => using ? [] : selection.filter((id) => id !== screenId && findNode(project, id)?.screen.id === screenId), [using, selection, project, screenId]);
+    const chosen = useMemo(() => using ? [] : selection.filter((id) => id !== screenId && findNode(project, id)?.screen.id === screenId && isShowing(project, id, pages)), [using, selection, project, screenId, pages]);
     const boxOf = (id) => drag?.boxes?.[id] ?? box(id);
     const style = (b) => ({ left: b.x * zoom, top: b.y * zoom, width: b.w * zoom, height: b.h * zoom });
-    const hidden = using ? [] : (() => { const ids = []; walk({ screens: [screen] }, (n) => !n.visible && n.id !== screen.id && ids.push(n.id)); return ids; })();
+    const hidden = using ? [] : (() => { const ids = []; walk({ screens: [screen] }, (n) => !n.visible && n.id !== screen.id && !isPlaced(n) && isShowing(project, n.id, pages) && ids.push(n.id)); return ids; })();
     return (
         <div className="surfaceRoom">
             {failed && <p className="error">{failed}</p>}
@@ -290,7 +306,7 @@ const Surface = ({ project, screenId, selection, select, change, insert, move, t
                 {hidden.map((id) => <div key={id} className="hiddenControl" style={style(boxOf(id))} />)}
                 {drag?.target !== undefined && <div className="dropInto" style={style(box(drag.target))} />}
                 {chosen.map((id, i) => <div key={id} className={i === 0 ? "chosen main" : "chosen"} style={style(boxOf(id))}>
-                    {i === 0 && HANDLES.map((h, j) => <span key={j} className="grip" style={{ left: `${(h[0] + 1) * 50}%`, top: `${(h[1] + 1) * 50}%`, cursor: CURSORS[j] }} onPointerDown={(e) => beginResize(e, h)} />)}
+                    {i === 0 && !isPlaced(findNode(project, id).node) && HANDLES.map((h, j) => <span key={j} className="grip" style={{ left: `${(h[0] + 1) * 50}%`, top: `${(h[1] + 1) * 50}%`, cursor: CURSORS[j] }} onPointerDown={(e) => beginResize(e, h)} />)}
                 </div>)}
                 {drag?.guides?.map((g, i) => <div key={i} className="guide" style={{ left: g.x1 * zoom, top: g.y1 * zoom, width: Math.max(1, (g.x2 - g.x1) * zoom), height: Math.max(1, (g.y2 - g.y1) * zoom) }} />)}
                 {drag?.marquee && <div className="marquee" style={style(drag.marquee)} />}

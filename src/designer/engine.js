@@ -1,6 +1,7 @@
 // The wasm module (wasm/src/designer.cpp), and what it needs to be told about a project
 import { formatOf, fullPalette } from './formats';
-import { isGradient, propOf, schemaOf, STATES, FITS } from './schema';
+import { consoleText, isGradient, isPlaced, propOf, schemaOf, STATES, FITS } from './schema';
+import { pageShown, walk } from './model';
 import { toNumber } from './colors';
 
 const loaders = import.meta.glob('./wasm/uix_*.js');
@@ -18,6 +19,7 @@ export class Engine {
     static async create(display) {
         const e = new Engine();
         e.m = await load(formatOf(display).module);
+        if (!e.m._uix_add_page) throw new Error("The WebAssembly is older than the designer. Run build-web.ps1");
         e.scratch = e.m._malloc(1 << 16);
         e.scratchSize = 1 << 16;
         e.sent = new Set();  // the assets that it has
@@ -101,13 +103,17 @@ export class Engine {
     }
     set(node, p) {
         const v = propOf(node, p.n), id = node.id;
+        if (p.auto && node.props[p.n] === undefined) return 1;
         const number = (a, b = 0, c = 0, d = 0) => this.m._uix_number(id, this.put(p.n)[0], a, b, c, d);
         switch (p.k) {
             case "int": case "enum": return number(v);
             case "bool": return p.cache ? 1 : number(v ? 1 : 0);
             case "ints": return number(...v);
             case "bools": return number(...v.map(Number));
-            case "text": case "lines": return this.m._uix_text(id, ...this.put(p.n, v));
+            case "text": return this.m._uix_text(id, ...this.put(p.n, node.type === "console" ? consoleText(v) : v));
+            case "lines": case "group": return this.m._uix_text(id, ...this.put(p.n, v));
+            case "character": return number(v.codePointAt(0) ?? 0);
+            case "control": return 1;  // (it may not be there yet, so sync() does it)
             case "font": case "icon": case "image": return v ? this.m._uix_asset(id, this.put(p.n)[0], v) : 1;
             case "color": if (v === null) return 1; // falls through
             case "paint": return v === null ? 1 : this.paint(this.m._uix_paint_value, [id], p.n, v);
@@ -128,34 +134,50 @@ export class Engine {
         return { x, y, w, h };
     }
     // Makes it all again. Returns { problems, sizes }: what a control couldn't take, and
-    // the sizes of labels that are as big as their text, by id
-    sync(project, screenId, { live = false, scrolls = {} } = {}) {
+    // the sizes of what has its own, by id: labels that are as big as their text, and a message box that's open.
+    // pages has the pages that are being looked at, and opened is a message box
+    sync(project, screenId, { live = false, scrolls = {}, pages = {}, opened = 0 } = {}) {
         this.m._uix_clear();
         this.themes(project.themes);
-        const problems = {}, sizes = {};
+        const problems = {}, sizes = {}, made = new Set();
         const add = (node, parent) => {
             const isScreen = parent === 0;
+            made.add(node.id);
             this.m._uix_add(node.id, this.put(node.type)[0], parent);
-            if (!isScreen) this.bounds(node.id, node.bounds);
+            if (!isScreen && !isPlaced(node)) this.bounds(node.id, node.bounds);
             this.m._uix_use_theme(node.id, node.theme);
             for (const p of schemaOf(node).props) {
                 if (node.type === "scroll_panel" && isScreen && p.n === "framed") continue;
                 if (this.set(node, p) === -1) problems[node.id] = p.k === "text" ? `${schemaOf(node).label} can't hold that text` : `The ${p.k} couldn't be read`;
             }
             this.m._uix_finish(node.id);
+            if (schemaOf(node).inside) this.m._uix_add_page(node.id, parent);
+            // (until there's something to send its keys to, a console can't have the focus)
+            if (node.events.input?.handler) this.m._uix_number(node.id, this.put("input")[0], 1, 0, 0, 0);
             const [visible, enabled] = this.put("visible", "enabled");
             // (what's hidden still has to be found while it's being designed, so it's the page that shows that it is)
-            if (!node.visible && live) this.m._uix_number(node.id, visible, 0, 0, 0, 0);
+            if (!node.visible && live && !isPlaced(node)) this.m._uix_number(node.id, visible, 0, 0, 0, 0);
             if (!node.enabled) this.m._uix_number(node.id, enabled, 0, 0, 0, 0);
             if (node.type === "label" && propOf(node, "autosize")) sizes[node.id] = this.boundsOf(node.id);
             for (const c of node.children) add(c, node.id);
         };
         // while it's being used, every screen has to be there, so that it can go from one to another
         for (const s of project.screens) if (live || s.id === screenId) add(s, 0);
+        // what depends on other controls being there
+        walk(project, (node) => {
+            if (!live && !made.has(node.id)) return;
+            if (schemaOf(node).pages && node.children.length) this.m._uix_page(node.id, pageShown(node, live ? {} : pages).id);
+            if (node.props.target) this.m._uix_number(node.id, this.put("target")[0], node.props.target, 0, 0, 0);
+        });
         this.m._uix_root(screenId);
+        if (opened) {
+            this.open(opened);
+            sizes[opened] = this.boundsOf(opened);
+        }
         for (const [id, at] of Object.entries(scrolls)) this.m._uix_scroll(Number(id), at.x, at.y);
         return { problems, sizes };
     }
+    open(id) { this.m._uix_open(id, 1); }
     root(id) { this.m._uix_root(id); }
     scroll(id, x, y) { this.m._uix_scroll(id, x, y); }
     pointer(x, y, down, over) { this.m._uix_pointer(x, y, down ? 1 : 0, over ? 1 : 0); }

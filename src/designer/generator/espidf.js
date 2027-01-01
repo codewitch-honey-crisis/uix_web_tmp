@@ -3,7 +3,7 @@ import { GENERATED } from './ui';
 import { boardOf } from './boards';
 import { formatOf } from '../formats';
 
-const PANEL = "^0.15.0", UIX = "^2.0.0";
+const PANEL = "^0.15.0", UIX = "^2.3.0";
 const header = `${GENERATED}//
 // The display: the board's own panel, through htcw_esp_panel.
 #ifndef UI_DISPLAY_HPP

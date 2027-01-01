@@ -21,9 +21,9 @@ if(EMSCRIPTEN)
     set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG -fno-exceptions")
 endif()
 
-# uix: the release from GitHub, which gets gfx 3.0.0 itself, or else a copy of your own
+# uix: the release from GitHub, which gets gfx itself, or else a copy of your own
 set(UIX_DIR "" CACHE PATH "A folder with uix's CMakeLists.txt in it, to use instead of the release")
-set(UIX_GIT_TAG "2.0.0" CACHE STRING "The release of uix to get, if UIX_DIR isn't set")
+set(UIX_GIT_TAG "2.3.0" CACHE STRING "The release of uix to get, if UIX_DIR isn't set")
 if(UIX_DIR)
     # (uix finds gfx beside it by itself, or gets the release)
     add_subdirectory("${UIX_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/uix")

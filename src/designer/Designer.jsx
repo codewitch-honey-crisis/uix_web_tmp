@@ -10,8 +10,8 @@ import Themes from './Themes';
 import { Events, Properties } from './Properties';
 import { TextField } from './Fields';
 import { fromFile, readFile, store, toFile } from './assets';
-import { absolute, addNode, cloneInto, emptyProject, findNode, forget, freeName, makeNode, makeScreen, removeNodes, toName, topmost, updateNode, updateNodes } from './model';
-import { CONTROLS, defaultHandler, GROUPS, schemaOf } from './schema';
+import { absolute, addNode, cloneInto, deleteNodes, emptyProject, findNode, forget, freeName, holderFor, makeNode, makeScreen, removeNodes, showing, toName, topmost, updateNode, updateNodes } from './model';
+import { CONTROLS, defaultHandler, GROUPS, isPlaced, schemaOf } from './schema';
 import { generate, projectNameError, zipProject } from './generator';
 import { loadLast, saveLast } from './saved';
 import { useProject } from './useProject';
@@ -25,6 +25,8 @@ const saveAs = (name, data, type) => {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
+// (what's in it can be referred to from other screens: a message box, or what a keyboard types into)
+const deleteScreen = (p, id) => { const s = deleteNodes(p, findNode(p, id).node.children.map((c) => c.id)); return { ...s, screens: s.screens.filter((x) => x.id !== id) }; };
 const ZOOMS = [0.5, 1, 1.5, 2, 3, 4, 6];
 const Tabs = ({ tabs, value, onChange, label }) => <div className="tabs" role="tablist" aria-label={label}>{tabs.map(([id, text]) => <button type="button" role="tab" key={id} aria-selected={id === value} onClick={() => onChange(id)}>{text}</button>)}</div>;
 
@@ -39,6 +41,7 @@ const Designer = () => {
     const [ready, setReady] = useState(false), [session, setSession] = useState(0);
     const [screenId, setScreen] = useState(2), [selection, setSelection] = useState([2]);
     const [tool, setTool] = useState(null), [zoom, setZoom] = useState(2), [using, setUsing] = useState(false);
+    const [pages, setPages] = useState({});  // the page of each tab view and tile view that's being looked at
     const [scrolls, setScrolls] = useState({}), [assetsVersion, setAssetsVersion] = useState(0);
     const [right, setRight] = useState("properties"), [bottom, setBottom] = useState("assets");
     const [trouble, setTrouble] = useState({ controls: {}, assets: {} }), [log, setLog] = useState([]), [notice, setNotice] = useState();
@@ -51,12 +54,15 @@ const Designer = () => {
     }, [project, selection, screen]);
     const select = useCallback((ids) => { setSelection(ids); setRight((r) => r === "events" && ids.length === 1 ? r : r === "events" || r === "properties" ? "properties" : ids[0] === undefined ? r : "properties"); }, []);
     const goTo = useCallback((id) => { setScreen(id); setSelection([id]); setScrolls({}); }, []);
+    // whatever's selected can be seen
+    useEffect(() => setPages((was) => showing(project, selection, was)), [project, selection]);
 
     // ---- opening and keeping ----
     const start = useCallback((p) => {
         open(p);
         setSession((n) => n + 1);
         goTo(p.screens[0].id);
+        setPages({});
         setUsing(false);
     }, [open, goTo]);
     useEffect(() => {
@@ -81,16 +87,18 @@ const Designer = () => {
     useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(undefined), 8000); return () => clearTimeout(t); }, [notice]);
 
     // ---- changes ----
-    const insert = useCallback((type, parentId, area, props) => {
+    const insert = useCallback((type, wanted, area, props) => {
+        const parentId = holderFor(project, wanted, type, pages);
+        if (parentId === undefined) return;
         const parent = absolute(project, parentId, scrolls), s = scrolls[parentId] ?? { x: 0, y: 0 }, size = schemaOf({ type }).size;
-        const node = makeNode(project, type, { x: area.x - parent.x + s.x, y: area.y - parent.y + s.y, w: area.w ?? size[0], h: area.h ?? size[1] });
+        const node = makeNode(project, type, { x: area.x - parent.x + s.x, y: area.y - parent.y + s.y, w: area.w ?? size[0], h: area.h ?? size[1] }, parentId);
         Object.assign(node.props, props);
         change((p) => addNode(p, parentId, node));
         select([node.id]);
         return node;
-    }, [project, scrolls, change, select]);
+    }, [project, scrolls, pages, change, select]);
     const insertInMiddle = (type) => {
-        const into = schemaOf(nodes[0]).container ? nodes[0] : screen, b = absolute(project, into.id, scrolls), [w, h] = schemaOf({ type }).size;
+        const { container, pages: paged } = schemaOf(nodes[0]), into = findNode(project, holderFor(project, container || paged ? nodes[0].id : screen.id, type, pages)).node, b = absolute(project, into.id, scrolls), [w, h] = schemaOf({ type }).size;
         // (a few in a row aren't right on top of each other)
         const by = into.children.length % 6 * 8;
         insert(type, into.id, { x: Math.round(b.x + Math.max(0, (b.w - w) / 2)) + by, y: Math.round(b.y + Math.max(0, (b.h - h) / 2)) + by });
@@ -104,22 +112,28 @@ const Designer = () => {
         const moved = ids.map((id) => { const b = absolute(p, id, scrolls), n = findNode(p, id).node; return { ...n, bounds: { ...n.bounds, x: b.x + dx - to.x + s.x, y: b.y + dy - to.y + s.y } }; });
         return updateNode(removeNodes(p, ids), target, (n) => ({ ...n, children: [...n.children, ...moved] }));
     }), [change, scrolls]);
-    const chosen = nodes.filter((n) => n.id !== screen.id);
-    const remove = () => { if (chosen.length) { const parent = findNode(project, chosen[0].id).parent.id; change((p) => removeNodes(p, chosen.map((n) => n.id))); select([parent]); } };
+    const chosen = nodes.filter((n) => n.id !== screen.id), movable = chosen.filter((n) => !isPlaced(n));
+    const remove = () => { if (chosen.length) { const parent = findNode(project, chosen[0].id).parent.id; change((p) => deleteNodes(p, topmost(p, chosen.map((n) => n.id)))); select([parent]); } };
     const copy = () => { clipboard.current = topmost(project, chosen.map((n) => n.id)).map((id) => findNode(project, id).node); };
     const paste = (list = clipboard.current) => {
         if (!list.length) return;
-        const at = nodes[0], into = schemaOf(at).container && !list.includes(at) ? at.id : findNode(project, at.id).parent?.id ?? screen.id;
-        const made = cloneInto(project, into, list, 8, 8);
-        change(() => made.project);
-        select(made.ids);
+        const at = nodes[0], start = list.includes(at) ? findNode(project, at.id).parent?.id ?? screen.id : at.id;
+        // (a page only goes in a view like the one that it's from, and a message box on the screen)
+        const into = new Map();
+        for (const n of list) { const to = holderFor(project, start, n.type, pages); if (to !== undefined) into.set(to, [...into.get(to) ?? [], n]); }
+        if (!into.size) return setNotice(`Select a ${schemaOf({ type: schemaOf(list[0]).inside }).label.toLowerCase()} to paste that in`);
+        let next = project;
+        const ids = [];
+        for (const [to, some] of into) { const made = cloneInto(next, to, some, 8, 8); next = made.project; ids.push(...made.ids); }
+        change(() => next);
+        select(ids);
     };
-    const nudge = (dx, dy, size) => change((p) => (size ? chosen.map((n) => n.id) : topmost(p, chosen.map((n) => n.id))).reduce((q, id) => setBounds(q, id, (b) => size ? { ...b, w: Math.max(1, b.w + dx), h: Math.max(1, b.h + dy) } : { ...b, x: b.x + dx, y: b.y + dy }), p), `nudge${size}${selection}`);
+    const nudge = (dx, dy, size) => change((p) => (size ? movable.map((n) => n.id) : topmost(p, movable.map((n) => n.id))).reduce((q, id) => setBounds(q, id, (b) => size ? { ...b, w: Math.max(1, b.w + dx), h: Math.max(1, b.h + dy) } : { ...b, x: b.x + dx, y: b.y + dy }), p), `nudge${size}${selection}`);
     // to the front, or the back, of what they're in
-    const order = (front) => change((p) => chosen.reduce((q, n) => { const { parent } = findNode(q, n.id), node = findNode(q, n.id).node, rest = parent.children.filter((c) => c.id !== n.id); return updateNode(q, parent.id, (x) => ({ ...x, children: front ? [...rest, node] : [node, ...rest] })); }, p));
+    const order = (front) => change((p) => movable.reduce((q, n) => { const { parent } = findNode(q, n.id), node = findNode(q, n.id).node, rest = parent.children.filter((c) => c.id !== n.id); return updateNode(q, parent.id, (x) => ({ ...x, children: front ? [...rest, node] : [node, ...rest] })); }, p));
     // lines them up with the first that was selected
     const arrange = (how) => change((p) => {
-        const boxes = chosen.map((n) => ({ id: n.id, ...absolute(p, n.id) })), [a] = boxes;
+        const boxes = movable.map((n) => ({ id: n.id, ...absolute(p, n.id) })), [a] = boxes;
         const to = { left: (b) => [a.x - b.x, 0], center: (b) => [Math.round(a.x + a.w / 2 - b.x - b.w / 2), 0], right: (b) => [a.x + a.w - b.x - b.w, 0], top: (b) => [0, a.y - b.y], middle: (b) => [0, Math.round(a.y + a.h / 2 - b.y - b.h / 2)], bottom: (b) => [0, a.y + a.h - b.y - b.h] }[how];
         if (to) return boxes.reduce((q, b) => setBounds(q, b.id, (n) => ({ ...n, x: n.x + to(b)[0], y: n.y + to(b)[1] })), p);
         if (how === "width" || how === "height") return boxes.reduce((q, b) => setBounds(q, b.id, (n) => how === "width" ? { ...n, w: a.w } : { ...n, h: a.h }), p);
@@ -132,7 +146,7 @@ const Designer = () => {
     const key = (e) => {
         const ctrl = e.ctrlKey || e.metaKey, arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key], letter = e.key.toLowerCase();
         const run = (f) => { e.preventDefault(); f(); };
-        if (arrows && chosen.length) return run(() => { const by = ctrl ? 8 : 1; nudge(arrows[0] * by, arrows[1] * by, e.shiftKey); });
+        if (arrows && movable.length) return run(() => { const by = ctrl ? 8 : 1; nudge(arrows[0] * by, arrows[1] * by, e.shiftKey); });
         if (e.key === "Delete" || e.key === "Backspace") return run(remove);
         // out to what it's in, as Visual Studio does
         if (e.key === "Escape" && chosen.length) return run(() => select([findNode(project, chosen[0].id).parent.id]));
@@ -140,7 +154,7 @@ const Designer = () => {
         if (ctrl && letter === "x") return run(() => { copy(); remove(); });
         if (ctrl && letter === "v") return run(() => paste());
         if (ctrl && letter === "d") return run(() => paste(topmost(project, chosen.map((n) => n.id)).map((id) => findNode(project, id).node)));
-        if (ctrl && letter === "a") return run(() => select(screen.children.length ? screen.children.map((c) => c.id) : [screen.id]));
+        if (ctrl && letter === "a") return run(() => { const all = screen.children.filter((c) => !isPlaced(c)); select(all.length ? all.map((c) => c.id) : [screen.id]); });
     };
     useEffect(() => {
         const shortcut = (e) => {
@@ -187,8 +201,7 @@ const Designer = () => {
         const p = schemaOf(node).props.find((x) => x.k === asset.kind);
         if (p) return change((q) => updateNode(q, node.id, (n) => ({ ...n, props: { ...n.props, [p.n]: asset.id } })));
         if (asset.kind === "font") return;
-        const into = schemaOf(node).container ? node.id : findNode(project, node.id).parent.id;
-        const type = asset.kind === "icon" ? "icon_box" : "image_box";
+        const type = asset.kind === "icon" ? "icon_box" : "image_box", into = holderFor(project, node.id, type, pages);
         // as big as it is, if there's room
         const w = asset.kind === "icon" ? Math.round(asset.height * asset.ratio) : asset.width ?? 80, h = asset.height ?? 80, fit = Math.min(1, project.display.width / w, project.display.height / h);
         change((q) => { const parent = absolute(q, into, scrolls), s = scrolls[into] ?? { x: 0, y: 0 }, n = makeNode(q, type, { x: at.x - parent.x + s.x, y: at.y - parent.y + s.y, w: Math.max(1, Math.round(w * fit)), h: Math.max(1, Math.round(h * fit)) }); n.props[asset.kind] = asset.id; return addNode(q, into, n); });
@@ -218,7 +231,7 @@ const Designer = () => {
     const onEvent = useCallback((e) => setLog((l) => [{ ...e, at: performance.now() }, ...l].slice(0, 200)), []);
     const onScreen = useCallback((id) => { setScreen(id); setSelection([id]); }, []);
     const addScreen = () => { const id = project.nextId, name = freeName(project, "screen1"); change((p) => ({ ...p, nextId: id + 1, screens: [...p.screens, makeScreen(id, name)] })); goTo(id); };
-    const removeScreen = () => { const rest = project.screens.filter((s) => s.id !== screen.id); change((p) => ({ ...forget(p, "screen", screen.id), screens: rest.map((s) => findNode(forget(p, "screen", screen.id), s.id).node) })); goTo(rest[0].id); };
+    const removeScreen = () => { const rest = project.screens.filter((s) => s.id !== screen.id); change((p) => forget(deleteScreen(p, screen.id), "screen", screen.id)); goTo(rest[0].id); };
     // (the usual event of a control, as a double-click on it makes in Visual Studio)
     const openHandler = (node) => {
         const [event] = schemaOf(node).events;
@@ -228,7 +241,7 @@ const Designer = () => {
     };
     const commands = { key, setBounds, update: updateNodes };
     const several = chosen.length > 1;
-    const arrangeButton = (how, text, few = 2) => <button type="button" key={how} disabled={chosen.length < few} onClick={() => arrange(how)}>{text}</button>;
+    const arrangeButton = (how, text, few = 2) => <button type="button" key={how} disabled={movable.length < few} onClick={() => arrange(how)}>{text}</button>;
 
     return <div className="designer" onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); }} onDrop={(e) => { if (!e.defaultPrevented && e.dataTransfer.files.length) { e.preventDefault(); addFiles([...e.dataTransfer.files]); } }}>
         <header>
@@ -267,16 +280,16 @@ const Designer = () => {
                 <span>Align</span>{[["left", "Left"], ["center", "Center"], ["right", "Right"], ["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]].map(([h, t]) => arrangeButton(h, t))}
                 <span>Same</span>{arrangeButton("width", "Width")}{arrangeButton("height", "Height")}
                 <span>Space</span>{arrangeButton("across", "Across", 3)}{arrangeButton("down", "Down", 3)}
-                <span>Bring</span><button type="button" disabled={!chosen.length} onClick={() => order(true)}>To front</button><button type="button" disabled={!chosen.length} onClick={() => order(false)}>To back</button>
+                <span>Bring</span><button type="button" disabled={!movable.length} onClick={() => order(true)}>To front</button><button type="button" disabled={!movable.length} onClick={() => order(false)}>To back</button>
             </div>
             {!ready && <div className="surfaceRoom"><Loading>Opening your project</Loading></div>}
-            {ready && <Surface key={session} {...{ project, screenId: screen.id, selection, select, change, insert, move, tool, setTool, zoom, using, scrolls, setScrolls, assetsVersion, onProblems, onEvent, onScreen, commands }}
+            {ready && <Surface key={session} {...{ project, screenId: screen.id, selection, select, change, insert, move, tool, setTool, zoom, using, scrolls, setScrolls, pages, setPages, assetsVersion, onProblems, onEvent, onScreen, commands }}
                 onOpen={openHandler} onFiles={addFiles} onAsset={(id, node, at) => giveAsset(project.assets.find((a) => a.id === id), node, at)} />}
             <p className="status hint">{using ? "You're using it: the mouse is a finger, and the keyboard works. Shift+Escape gives the keyboard back." : tool ? "Draw it on the screen, or click for its usual size. Escape forgets it." : several ? `${chosen.length} selected. They line up with ${nodes[0].name}, the first.` : "Hold Alt while you drag to stop it snapping. Arrow keys move, and with Shift they resize."}</p>
         </main>
         <aside className="right" inert={using}>
             <Tabs label="Settings" tabs={[["properties", "Properties"], ["events", "Events"], ["themes", "Themes"], ["project", "Project"]]} value={right} onChange={setRight} />
-            {right === "properties" && <Properties {...{ project, nodes, screenId: screen.id, change, commands }} />}
+            {right === "properties" && <Properties {...{ project, nodes, screenId: screen.id, change, commands, pages, select }} />}
             {right === "events" && <Events key={nodes[0].id} {...{ project, node: nodes[0], change, commands }} />}
             {right === "themes" && <Themes {...{ project, change }} />}
             {right === "project" && !dialog && <ProjectPanel {...{ project, change }} />}

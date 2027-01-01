@@ -84,8 +84,8 @@ const LinesField = ({ value, onChange }) => {
         {value.length < 4 && <button type="button" className="small" onClick={() => onChange([...value, { color: "#1e88e5ff", samples: value[0]?.samples ?? 61 }])}>Add a line</button>}
     </span>;
 };
-// p is from schema.js. assets are the project's
-export const Field = ({ p, value, onChange, assets = [], unset }) => {
+// p is from schema.js. assets are the project's. controls are the ones that it can be set to, and check says what's wrong with a name
+export const Field = ({ p, value, onChange, assets = [], controls = [], check, unset }) => {
     const id = useId();
     let field;
     const wide = ["paint", "color", "lines", "graph_lines"].includes(p.k) || (p.k === "text" && p.multi);
@@ -99,8 +99,12 @@ export const Field = ({ p, value, onChange, assets = [], unset }) => {
                 ? <span className="justify" role="radiogroup" aria-label={p.label}>{p.options.map(([text], i) => <button type="button" key={i} role="radio" aria-checked={i === value} aria-label={text} title={text} onClick={() => onChange(i)} />)}</span>
                 : <select id={id} value={value} onChange={(e) => onChange(Number(e.target.value))}>{p.options.map(([text], i) => <option key={i} value={i}>{text}</option>)}</select>;
             break;
-        case "ints": field = <span className="parts">{p.parts.map((part, i) => <label key={part}><span>{part}</span><NumberField value={value[i]} p={{ min: -32768, max: 32767 }} onChange={(v) => onChange(value.map((x, j) => j === i ? v : x))} /></label>)}</span>; break;
+        case "ints": field = <span className="parts">{p.parts.map((part, i) => <label key={part}><span>{part}</span><NumberField value={value[i]} p={{ min: p.min ?? -32768, max: p.max ?? 32767 }} onChange={(v) => onChange(value.map((x, j) => j === i ? v : x))} /></label>)}</span>; break;
         case "bools": field = <span className="parts">{p.parts.map((part, i) => <label key={part} className="tick"><input type="checkbox" checked={value[i]} onChange={(e) => onChange(value.map((x, j) => j === i ? e.target.checked : x))} />{part}</label>)}</span>; break;
+        // (one character, which can be two of JavaScript's)
+        case "character": field = <input id={id} type="text" value={value} autoComplete="off" onChange={(e) => onChange([...e.target.value].at(-1) ?? "")} />; break;
+        case "group": field = <TextField id={id} value={value} check={check} onChange={onChange} />; break;
+        case "control": field = <select id={id} value={value} onChange={(e) => onChange(Number(e.target.value))}><option value="0">{p.zero}</option>{controls.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>; break;
         case "font": case "icon": case "image": {
             const list = assets.filter((a) => a.kind === p.k);
             field = <select id={id} value={value} onChange={(e) => onChange(Number(e.target.value))}><option value="0">{list.length ? "None" : `None (add one under Assets)`}</option>{list.map((a) => <option key={a.id} value={a.id}>{a.name}{p.k === "icon" ? "" : isVector(a) ? " (vector)" : " (raster)"}</option>)}</select>;
@@ -116,6 +120,6 @@ export const Field = ({ p, value, onChange, assets = [], unset }) => {
     }
     return <div className={wide ? "field wide" : "field"}>
         <label htmlFor={id}>{p.label}</label>
-        <div>{field}{p.zero && value === 0 && <span className="hint">0: {p.zero}</span>}{p.hint && <span className="hint">{p.hint}</span>}</div>
+        <div>{field}{p.zero && p.k !== "control" && value === 0 && <span className="hint">0: {p.zero}</span>}{p.hint && <span className="hint">{p.hint}</span>}</div>
     </div>;
 };

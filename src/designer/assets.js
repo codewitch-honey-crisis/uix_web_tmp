@@ -2,7 +2,7 @@
 import { resampleToBitDepth } from './gfx_web/Icons';
 import { gfx3SvgDimensions, gfx3Warnings, jpgInfo } from './gfx_web/HeaderGen';
 import fontUrl from './Poppins-Latin.ttf?url';
-import { FONT_ID } from './model';
+import { FONT_ID, VERSION } from './model';
 
 const KINDS = {
     ttf: ["font", "ttf", "font/ttf"], otf: ["font", "ttf", "font/otf"], vlw: ["font", "vlw", ""], fon: ["font", "fon", ""],
@@ -119,8 +119,8 @@ export const fromFile = (text) => {
     let data;
     try { data = JSON.parse(text); } catch { throw new Error("That isn't a designer project"); }
     if (!data?.uix_designer || !data.project?.screens?.length) throw new Error("That isn't a designer project");
-    if (data.uix_designer > 1) throw new Error("That project is from a newer designer than this one");
+    if (data.uix_designer > VERSION) throw new Error("That project is from a newer designer than this one");
     store.clear();
     for (const [id, text] of Object.entries(data.files ?? {})) store.put(Number(id), fromBase64(text));
-    return data.project;
+    return { ...data.project, version: VERSION };
 };

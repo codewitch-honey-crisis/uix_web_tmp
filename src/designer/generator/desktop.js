@@ -1,7 +1,7 @@
 // Windows and Linux: a window that the screens are in, to try them on a PC
 import { GENERATED } from './ui';
 
-const UIX = "2.0.0";
+const UIX = "2.3.0";
 const header = `${GENERATED}//
 // The display: a window. It's Win32 on Windows, and X11 on anything else.
 #ifndef UI_DISPLAY_HPP

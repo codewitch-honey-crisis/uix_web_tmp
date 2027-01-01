@@ -17,7 +17,7 @@ import { toFile } from '../assets';
 
 export const projectNameError = (t) => /^[A-Za-z][A-Za-z0-9_]*$/.test(t) && t !== "test" ? undefined : "Letters, digits and underscores, beginning with a letter";
 
-const none = { id: "none", label: "None (only the UI files)", folder: "", generate: () => [], readme: () => `There's nothing here for any platform. Add these files to a project that has [uix](https://github.com/codewitch-honey-crisis/uix) 2 or later, and give \`ui::initialize()\` your display:
+const none = { id: "none", label: "None (only the UI files)", folder: "", generate: () => [], readme: () => `There's nothing here for any platform. Add these files to a project that has [uix](https://github.com/codewitch-honey-crisis/uix) 2.3 or later, and give \`ui::initialize()\` your display:
 
 \`\`\`cpp
 #include "ui.hpp"

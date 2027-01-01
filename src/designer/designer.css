@@ -27,6 +27,8 @@
 .designer :focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 .designer .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
 .designer .row select { width: auto; }
+.designer .row + .row { margin-top: 0.35rem; }
+.designer .row button[aria-pressed=true] { background: var(--blue); border-color: var(--blue); color: var(--page); }
 .designer .inline { display: inline-flex; align-items: center; gap: 0.35rem; }
 .designer .inline input { width: 3.8rem; }
 .designer .inline select { width: auto; }
